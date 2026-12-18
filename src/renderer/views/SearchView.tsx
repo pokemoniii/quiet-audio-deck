@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Search as SearchIcon } from 'lucide-react';
+import { Clock, Music, Play, RotateCcw, Search as SearchIcon, X } from 'lucide-react';
 import type { ProviderId, Track } from '../../shared/types';
 import { TrackRow } from '../components/TrackRow';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
-import { getArtworkSrc } from '../utils/format';
+import { getArtworkSrc, getProviderLabel } from '../utils/format';
 
 const BROWSE_CATEGORIES = [
   { id: 'pop', title: 'Поп-хиты', query: 'pop music hits', color: 'from-[#e11d48] to-[#9f1239]' },
@@ -20,6 +20,10 @@ const BROWSE_CATEGORIES = [
 export const SearchView: React.FC = () => {
   const searchQuery = useLibraryStore((s) => s.searchQuery);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const recentSearches = useLibraryStore((s) => s.recentSearches);
+  const addRecentSearch = useLibraryStore((s) => s.addRecentSearch);
+  const removeRecentSearch = useLibraryStore((s) => s.removeRecentSearch);
+  const clearRecentSearches = useLibraryStore((s) => s.clearRecentSearches);
   const activeProvider = useLibraryStore((s) => s.activeProvider);
   const setActiveProvider = useLibraryStore((s) => s.setActiveProvider);
   const providers = useLibraryStore((s) => s.providers);
@@ -31,6 +35,7 @@ export const SearchView: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [usedProvider, setUsedProvider] = useState<ProviderId>(activeProvider);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -46,6 +51,7 @@ export const SearchView: React.FC = () => {
     setError(null);
 
     const timer = setTimeout(() => {
+      addRecentSearch(q);
       void window.spotApi
         .searchTracks(q, activeProvider, 24)
         .then((res) => {
@@ -70,9 +76,10 @@ export const SearchView: React.FC = () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, activeProvider]);
+  }, [searchQuery, activeProvider, retryKey, addRecentSearch]);
 
   const topTrack = results[0];
+  const topArtSrc = topTrack ? getArtworkSrc(proxyPort, topTrack.artworkUrl) : undefined;
 
   return (
     <div className="min-h-full bg-[#121212] p-6 space-y-6">
@@ -99,28 +106,75 @@ export const SearchView: React.FC = () => {
 
         {searchQuery.trim() && usedProvider !== activeProvider && (
           <span className="text-xs text-[#b3b3b3]">
-            Использован резервный источник: <strong className="text-white">{usedProvider}</strong>
+            Использован резервный источник: <strong className="text-white">{getProviderLabel(usedProvider)}</strong>
           </span>
         )}
       </div>
 
-      {/* Empty Query -> Browse Categories */}
+      {/* Empty Query -> Recent Searches + Browse Categories */}
       {!searchQuery.trim() ? (
-        <section className="space-y-4">
-          <h2 className="text-xl font-bold text-white">Обзор категорий</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-            {BROWSE_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSearchQuery(cat.query)}
-                className={`relative h-28 overflow-hidden rounded-lg bg-gradient-to-br ${cat.color} p-4 text-left hover:scale-[1.02] transition-transform`}
-              >
-                <span className="text-lg font-bold text-white">{cat.title}</span>
-              </button>
-            ))}
-          </div>
-        </section>
+        <div className="space-y-8">
+          {recentSearches.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                  <Clock className="h-4 w-4 text-[#b3b3b3]" />
+                  Недавние запросы
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => clearRecentSearches()}
+                  className="text-xs font-semibold text-[#b3b3b3] hover:text-white transition-colors"
+                >
+                  Очистить
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {recentSearches.map((q) => (
+                  <div
+                    key={q}
+                    className="group flex items-center gap-1 rounded-full bg-[#242424] pl-3.5 pr-1.5 py-1.5 text-xs text-white hover:bg-[#303030] transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery(q);
+                        addRecentSearch(q);
+                      }}
+                      className="truncate max-w-[200px] hover:underline"
+                    >
+                      {q}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeRecentSearch(q)}
+                      aria-label={`Удалить запрос «${q}»`}
+                      className="flex h-5 w-5 items-center justify-center rounded-full text-[#b3b3b3] hover:bg-white/10 hover:text-white transition-colors"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section className="space-y-4">
+            <h2 className="text-xl font-bold text-white">Обзор категорий</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {BROWSE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSearchQuery(cat.query)}
+                  className={`relative h-28 overflow-hidden rounded-lg bg-gradient-to-br ${cat.color} p-4 text-left hover:scale-[1.02] transition-transform`}
+                >
+                  <span className="text-lg font-bold text-white">{cat.title}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
       ) : loading ? (
         <div className="space-y-3">
           <div className="h-40 rounded-lg bg-white/5 animate-pulse" />
@@ -129,8 +183,16 @@ export const SearchView: React.FC = () => {
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-lg bg-[#181818] p-6 text-sm text-red-400">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-[#181818] p-6 text-sm text-red-400">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setRetryKey((k) => k + 1)}
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Повторить
+          </button>
         </div>
       ) : results.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
@@ -148,21 +210,28 @@ export const SearchView: React.FC = () => {
                 onClick={() => playTrack(topTrack, results)}
                 className="group relative flex max-w-md cursor-pointer items-center gap-4 rounded-lg bg-[#181818] p-4 hover:bg-[#282828] transition-colors"
               >
-                <img
-                  src={getArtworkSrc(proxyPort, topTrack.artworkUrl)}
-                  alt=""
-                  className="h-24 w-24 shrink-0 rounded-md object-cover bg-[#242424] shadow-lg"
-                />
+                {topArtSrc ? (
+                  <img
+                    src={topArtSrc}
+                    alt=""
+                    className="h-24 w-24 shrink-0 rounded-md object-cover bg-[#242424] shadow-lg"
+                  />
+                ) : (
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-md bg-[#242424] text-[#727272] shadow-lg">
+                    <Music className="h-10 w-10" />
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xl font-bold text-white">{topTrack.title}</div>
                   <div className="truncate text-sm text-[#b3b3b3] mt-1">{topTrack.artist}</div>
                   <span className="mt-2 inline-block rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                    Трек
+                    Трек · {getProviderLabel(topTrack.provider)}
                   </span>
                 </div>
                 <button
                   type="button"
-                  className="absolute bottom-4 right-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 shadow-xl group-hover:opacity-100 hover:scale-105 transition-all"
+                  aria-label="Воспроизвести лучший результат"
+                  className="absolute bottom-4 right-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 shadow-xl group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-105 transition-all"
                 >
                   <Play className="h-5 w-5 fill-black ml-0.5" />
                 </button>

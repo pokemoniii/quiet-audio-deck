@@ -60,3 +60,27 @@ export function insertPlayNext(queue: Track[], currentIndex: number, track: Trac
   copy.splice(insertAt, 0, track);
   return copy;
 }
+
+export function findTrackIndex(tracks: Track[], target: Track | undefined): number {
+  if (!target) return -1;
+  const refIdx = tracks.indexOf(target);
+  if (refIdx >= 0) return refIdx;
+  return tracks.findIndex((t) => t.id === target.id);
+}
+
+export function removeOneTrack(tracks: Track[], target: Track | undefined): Track[] {
+  const idx = findTrackIndex(tracks, target);
+  if (idx < 0) return [...tracks];
+  return tracks.filter((_, i) => i !== idx);
+}
+
+export function removeTracksOnce(tracks: Track[], toRemove: Track[]): Track[] {
+  const copy = [...tracks];
+  for (const target of toRemove) {
+    const idx = findTrackIndex(copy, target);
+    if (idx >= 0) {
+      copy.splice(idx, 1);
+    }
+  }
+  return copy;
+}

@@ -14,7 +14,7 @@ import {
 import type { Track } from '../../shared/types';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
-import { formatDuration, getArtworkSrc } from '../utils/format';
+import { formatDuration, getArtworkSrc, getProviderLabel } from '../utils/format';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 
 interface TrackRowProps {
@@ -26,12 +26,6 @@ interface TrackRowProps {
   onDragStart?: (index: number) => void;
   onDropOnRow?: (targetIndex: number) => void;
 }
-
-const PROVIDER_SHORT: Record<string, string> = {
-  youtube: 'YT',
-  soundcloud: 'SC',
-  archive: 'IA',
-};
 
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
@@ -62,6 +56,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const removeTrackFromPlaylist = useLibraryStore((s) => s.removeTrackFromPlaylist);
   const downloadOffline = useLibraryStore((s) => s.downloadOffline);
   const removeOffline = useLibraryStore((s) => s.removeOffline);
+  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const addRecentSearch = useLibraryStore((s) => s.addRecentSearch);
+  const navigate = useLibraryStore((s) => s.navigate);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
   const isActive = currentTrack?.id === track.id;
@@ -145,8 +142,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <button
             type="button"
             onClick={handlePlayClick}
-            className="hidden group-hover:flex h-7 w-7 items-center justify-center text-white"
+            className="hidden group-hover:flex group-focus-within:flex h-7 w-7 items-center justify-center text-white focus:outline-none focus-visible:ring-1 focus-visible:ring-white/60 rounded-full"
             title={isActive && isPlaying ? 'Пауза' : 'Воспроизвести'}
+            aria-label={isActive && isPlaying ? 'Пауза' : 'Воспроизвести'}
           >
             {isActive && isPlaying ? (
               <Pause className="h-4 w-4 fill-white" />
@@ -155,7 +153,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             )}
           </button>
 
-          <span className="flex group-hover:hidden items-center justify-center">
+          <span className="flex group-hover:hidden group-focus-within:hidden items-center justify-center">
             {isActive && isPlaying ? (
               <span className="flex h-3.5 items-end gap-[2px]">
                 <span className="eq-bar w-[3px] h-full bg-[#1DB954] rounded-xs" />
@@ -181,14 +179,27 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             <div className={`truncate text-sm font-medium ${isActive ? 'text-[#1DB954]' : 'text-white'}`}>
               {track.title}
             </div>
-            <div className="truncate text-xs text-[#b3b3b3]">{track.artist}</div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSearchQuery(track.artist);
+                addRecentSearch(track.artist);
+                navigate({ view: 'search' });
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="block max-w-full truncate text-left text-xs text-[#b3b3b3] hover:text-white hover:underline transition-colors"
+              title={`Найти «${track.artist}»`}
+            >
+              {track.artist}
+            </button>
           </div>
         </div>
 
         {/* Source badge + Offline status */}
         <div className="flex items-center gap-2">
           <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-semibold text-[#b3b3b3]">
-            {PROVIDER_SHORT[track.provider] ?? track.provider}
+            {getProviderLabel(track.provider)}
           </span>
           {dlProgress !== undefined ? (
             <span className="flex items-center gap-1 text-[11px] text-[#1DB954] tabular-nums">
@@ -208,9 +219,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             type="button"
             onClick={() => void toggleLike(track)}
             className={`transition-opacity ${
-              isLiked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              isLiked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
             }`}
             title={isLiked ? 'Убрать из любимых' : 'В любимые'}
+            aria-label={isLiked ? 'Убрать из любимых' : 'В любимые'}
           >
             <Heart className={`h-4 w-4 ${isLiked ? 'fill-[#1DB954] text-[#1DB954]' : 'text-[#b3b3b3] hover:text-white'}`} />
           </button>
@@ -229,8 +241,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               const rect = e.currentTarget.getBoundingClientRect();
               setMenu({ x: rect.left - 160, y: rect.bottom + 4 });
             }}
-            className="opacity-0 group-hover:opacity-100 flex h-7 w-7 items-center justify-center rounded-full text-[#b3b3b3] hover:text-white transition-opacity"
+            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex h-7 w-7 items-center justify-center rounded-full text-[#b3b3b3] hover:text-white transition-opacity"
             title="Ещё"
+            aria-label="Ещё"
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>

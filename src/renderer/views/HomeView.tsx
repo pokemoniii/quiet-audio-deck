@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Download, Heart, ListMusic, Play, Sparkles } from 'lucide-react';
+import { Clock, Download, Heart, ListMusic, Play, RotateCcw, Sparkles } from 'lucide-react';
 import type { Track } from '../../shared/types';
 import { TrackRow } from '../components/TrackRow';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -26,15 +26,25 @@ export const HomeView: React.FC = () => {
 
   const [trending, setTrending] = useState<Track[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState('all');
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
     void window.spotApi
       .getTrending(category, activeProvider)
       .then((res) => {
-        if (!cancelled) setTrending(res.tracks);
+        if (cancelled) return;
+        setTrending(res.tracks);
+        if (res.error) setError(res.error);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setTrending([]);
+        setError(err instanceof Error ? err.message : 'Ошибка загрузки подборки');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -42,7 +52,7 @@ export const HomeView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [category, activeProvider]);
+  }, [category, activeProvider, retryKey]);
 
   const categories = [
     { id: 'all', label: 'Всё' },
@@ -93,7 +103,7 @@ export const HomeView: React.FC = () => {
                 e.stopPropagation();
                 playTrack(likedTracks[0], likedTracks);
               }}
-              className="mr-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 group-hover:opacity-100 shadow-lg hover:scale-105 transition-all"
+              className="mr-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 shadow-lg hover:scale-105 transition-all"
             >
               <Play className="h-4 w-4 fill-black ml-0.5" />
             </span>
@@ -147,7 +157,7 @@ export const HomeView: React.FC = () => {
                     e.stopPropagation();
                     playTrack(pl.tracks[0], pl.tracks);
                   }}
-                  className="mr-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 group-hover:opacity-100 shadow-lg hover:scale-105 transition-all"
+                  className="mr-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 shadow-lg hover:scale-105 transition-all"
                 >
                   <Play className="h-4 w-4 fill-black ml-0.5" />
                 </span>
@@ -187,7 +197,8 @@ export const HomeView: React.FC = () => {
                     )}
                     <button
                       type="button"
-                      className="absolute bottom-2 right-2 flex h-10 w-10 translate-y-2 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 shadow-xl group-hover:translate-y-0 group-hover:opacity-100 hover:scale-105 transition-all"
+                      aria-label={`Воспроизвести ${t.title}`}
+                      className="absolute bottom-2 right-2 flex h-10 w-10 translate-y-2 items-center justify-center rounded-full bg-[#1DB954] text-black opacity-0 shadow-xl group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100 hover:scale-105 transition-all"
                     >
                       <Play className="h-5 w-5 fill-black ml-0.5" />
                     </button>
@@ -214,9 +225,21 @@ export const HomeView: React.FC = () => {
               <div key={idx} className="h-14 rounded-md bg-white/5 animate-pulse" />
             ))}
           </div>
-        ) : trending.length === 0 ? (
-          <div className="rounded-lg bg-[#181818] p-6 text-sm text-[#b3b3b3]">
-            Не удалось загрузить подборку. Проверьте подключение к интернету или переключите источник в верхней панели.
+        ) : error || trending.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-[#181818] p-6 text-sm text-[#b3b3b3]">
+            <span>
+              {error
+                ? `Не удалось загрузить подборку: ${error}`
+                : 'Не удалось загрузить подборку. Проверьте подключение к интернету или переключите источник в верхней панели.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Повторить
+            </button>
           </div>
         ) : (
           <div className="space-y-0.5">

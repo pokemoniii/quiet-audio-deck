@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 
 export interface ContextMenuItem {
@@ -17,12 +17,19 @@ interface ContextMenuProps {
   onClose: () => void;
 }
 
+interface SubMenuPos {
+  flipLeft: boolean;
+  topOffset: number;
+}
+
 export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [openSubIdx, setOpenSubIdx] = useState<number | null>(null);
+  const [subPos, setSubPos] = useState<SubMenuPos>({ flipLeft: false, topOffset: 0 });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -30,6 +37,26 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
     const clampedY = Math.min(y, window.innerHeight - rect.height - 12);
     setPos({ left: Math.max(8, clampedX), top: Math.max(8, clampedY) });
   }, [x, y]);
+
+  useLayoutEffect(() => {
+    if (openSubIdx === null) return;
+    const subEl = subMenuRef.current;
+    if (!subEl) return;
+    const rect = subEl.getBoundingClientRect();
+    const parentEl = subEl.parentElement;
+    if (!parentEl) return;
+    const parentRect = parentEl.getBoundingClientRect();
+
+    const wouldOverflowRight = parentRect.right + 4 + rect.width > window.innerWidth - 8;
+    const flipLeft = wouldOverflowRight && parentRect.left - 4 - rect.width >= 8;
+
+    let topOffset = 0;
+    const bottomOverflow = parentRect.top + rect.height - (window.innerHeight - 12);
+    if (bottomOverflow > 0) {
+      topOffset = -Math.min(bottomOverflow, Math.max(0, parentRect.top - 12));
+    }
+    setSubPos({ flipLeft, topOffset });
+  }, [openSubIdx]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -51,6 +78,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
   return (
     <div
       ref={menuRef}
+      role="menu"
       style={{ left: pos.left, top: pos.top }}
       className="animate-menu-pop fixed z-50 min-w-[210px] rounded-md bg-[#282828] p-1 text-sm text-white shadow-[0_16px_28px_rgba(0,0,0,0.6)] border border-white/10"
     >
@@ -63,10 +91,16 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
           <div
             key={idx}
             className="relative"
-            onMouseEnter={() => setOpenSubIdx(hasChildren ? idx : null)}
+            onMouseEnter={() => {
+              setSubPos({ flipLeft: false, topOffset: 0 });
+              setOpenSubIdx(hasChildren ? idx : null);
+            }}
           >
             <button
               type="button"
+              role="menuitem"
+              aria-haspopup={hasChildren ? 'menu' : undefined}
+              aria-expanded={hasChildren ? openSubIdx === idx : undefined}
               onClick={() => {
                 if (hasChildren) return;
                 item.onClick?.();
@@ -86,11 +120,19 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
             </button>
 
             {hasChildren && openSubIdx === idx && (
-              <div className="animate-menu-pop absolute left-full top-0 ml-1 min-w-[190px] max-h-[260px] overflow-y-auto rounded-md bg-[#282828] p-1 shadow-[0_16px_28px_rgba(0,0,0,0.6)] border border-white/10">
+              <div
+                ref={subMenuRef}
+                role="menu"
+                style={{ top: subPos.topOffset }}
+                className={`animate-menu-pop absolute min-w-[190px] max-h-[260px] overflow-y-auto rounded-md bg-[#282828] p-1 shadow-[0_16px_28px_rgba(0,0,0,0.6)] border border-white/10 ${
+                  subPos.flipLeft ? 'right-full mr-1' : 'left-full ml-1'
+                }`}
+              >
                 {item.children!.map((sub, sIdx) => (
                   <button
                     key={sIdx}
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       sub.onClick?.();
                       onClose();

@@ -3,7 +3,10 @@ import type { RepeatMode, Track } from '../../shared/types';
 import {
   computeNextIndex,
   computePrevIndex,
+  findTrackIndex,
   insertPlayNext,
+  removeOneTrack,
+  removeTracksOnce,
   reorderArray,
   shuffleWithCurrentFirst,
 } from './queueLogic';
@@ -25,13 +28,18 @@ interface PlayerStore {
   error: string | null;
   rightPanel: RightPanelMode;
   seekRequest: { time: number; seq: number } | null;
+  reloadNonce: number;
+  playbackRate: number;
+  sleepTimerEndsAt: number | null;
 
   playTrack: (track: Track, contextTracks?: Track[]) => void;
+  playAtIndex: (index: number) => void;
   togglePlay: () => void;
   setPlaying: (playing: boolean) => void;
   setLoading: (loading: boolean) => void;
   setTime: (currentTime: number, duration?: number) => void;
   setError: (error: string | null) => void;
+  retryCurrentTrack: () => void;
   seek: (time: number) => void;
   next: (manual?: boolean) => void;
   prev: (restartThreshold?: number) => void;
@@ -39,10 +47,14 @@ interface PlayerStore {
   playNext: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
+  clearUpcoming: () => void;
+  clearQueue: () => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setVolume: (v: number) => void;
   toggleMute: () => void;
+  setPlaybackRate: (rate: number) => void;
+  setSleepTimer: (minutes: number | null) => void;
   setRightPanel: (mode: RightPanelMode) => void;
   toggleRightPanel: (mode: Exclude<RightPanelMode, 'none'>) => void;
 }
@@ -62,6 +74,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   error: null,
   rightPanel: 'none',
   seekRequest: null,
+  reloadNonce: 0,
+  playbackRate: 1,
+  sleepTimerEndsAt: null,
 
   playTrack: (track, contextTracks) => {
     const state = get();
@@ -71,7 +86,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         contextTracks.findIndex((t) => t.id === track.id),
       );
       const originalQueue = [...contextTracks];
-      const queue = state.shuffle ? shuffleWithCurrentFirst(originalQueue, idx) : originalQueue;
+      const queue = state.shuffle ? shuffleWithCurrentFirst(originalQueue, idx) : [...originalQueue];
       const currentIndex = state.shuffle ? 0 : idx;
       set({
         originalQueue,
@@ -113,6 +128,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     });
   },
 
+  playAtIndex: (index) => {
+    const state = get();
+    if (index < 0 || index >= state.queue.length) return;
+    const track = state.queue[index];
+    set({
+      currentIndex: index,
+      isPlaying: true,
+      isLoading: true,
+      currentTime: 0,
+      duration: track?.duration || 0,
+      error: null,
+    });
+  },
+
   togglePlay: () => {
     const { queue, currentIndex, isPlaying } = get();
     if (queue.length === 0 || currentIndex < 0) return;
@@ -127,6 +156,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       duration: duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration : s.duration,
     })),
   setError: (error) => set({ error, isLoading: false }),
+
+  retryCurrentTrack: () => {
+    const { queue, currentIndex } = get();
+    if (currentIndex < 0 || !queue[currentIndex]) return;
+    set((s) => ({
+      error: null,
+      isLoading: true,
+      isPlaying: true,
+      reloadNonce: s.reloadNonce + 1,
+    }));
+  },
 
   seek: (time) =>
     set((s) => ({
@@ -179,45 +219,128 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     })),
 
   playNext: (track) =>
-    set((s) => ({
-      queue: insertPlayNext(s.queue, s.currentIndex, track),
-      originalQueue: insertPlayNext(s.originalQueue, s.currentIndex, track),
-    })),
+    set((s) => {
+      const current = s.currentIndex >= 0 ? s.queue[s.currentIndex] : undefined;
+      const nextQueue = insertPlayNext(s.queue, s.currentIndex, track);
+      const nextOriginal = s.shuffle
+        ? insertPlayNext(s.originalQueue, findTrackIndex(s.originalQueue, current), track)
+        : insertPlayNext(s.originalQueue, s.currentIndex, track);
+      return {
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+      };
+    }),
 
   removeFromQueue: (index) =>
     set((s) => {
       if (index < 0 || index >= s.queue.length) return s;
+      const removed = s.queue[index];
       const nextQueue = s.queue.filter((_, i) => i !== index);
+      const nextOriginal = s.shuffle
+        ? removeOneTrack(s.originalQueue, removed)
+        : s.originalQueue.filter((_, i) => i !== index);
+
       let nextIdx = s.currentIndex;
-      if (index < s.currentIndex) nextIdx -= 1;
-      else if (index === s.currentIndex) nextIdx = Math.min(nextIdx, nextQueue.length - 1);
-      return { queue: nextQueue, currentIndex: nextIdx };
+      let isPlaying = s.isPlaying;
+      if (nextQueue.length === 0) {
+        nextIdx = -1;
+        isPlaying = false;
+      } else if (index < s.currentIndex) {
+        nextIdx -= 1;
+      } else if (index === s.currentIndex) {
+        nextIdx = Math.min(nextIdx, nextQueue.length - 1);
+      }
+
+      return {
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+        currentIndex: nextIdx,
+        isPlaying,
+      };
     }),
 
   reorderQueue: (fromIndex, toIndex) =>
     set((s) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= s.queue.length ||
+        toIndex >= s.queue.length ||
+        fromIndex === toIndex
+      ) {
+        return s;
+      }
       const nextQueue = reorderArray(s.queue, fromIndex, toIndex);
+      const nextOriginal = s.shuffle
+        ? s.originalQueue
+        : reorderArray(s.originalQueue, fromIndex, toIndex);
+
       let nextIdx = s.currentIndex;
       if (s.currentIndex === fromIndex) nextIdx = toIndex;
       else if (fromIndex < s.currentIndex && toIndex >= s.currentIndex) nextIdx -= 1;
       else if (fromIndex > s.currentIndex && toIndex <= s.currentIndex) nextIdx += 1;
-      return { queue: nextQueue, currentIndex: nextIdx };
+
+      return {
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+        currentIndex: nextIdx,
+      };
+    }),
+
+  clearUpcoming: () =>
+    set((s) => {
+      if (s.queue.length === 0) return s;
+      if (s.currentIndex < 0) {
+        return {
+          queue: [],
+          originalQueue: [],
+          currentIndex: -1,
+          isPlaying: false,
+          isLoading: false,
+          currentTime: 0,
+          duration: 0,
+        };
+      }
+      const upcoming = s.queue.slice(s.currentIndex + 1);
+      if (upcoming.length === 0) return s;
+      const nextQueue = s.queue.slice(0, s.currentIndex + 1);
+      const nextOriginal = s.shuffle
+        ? removeTracksOnce(s.originalQueue, upcoming)
+        : s.originalQueue.slice(0, s.currentIndex + 1);
+      return {
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+      };
+    }),
+
+  clearQueue: () =>
+    set({
+      queue: [],
+      originalQueue: [],
+      currentIndex: -1,
+      isPlaying: false,
+      isLoading: false,
+      currentTime: 0,
+      duration: 0,
+      error: null,
     }),
 
   toggleShuffle: () =>
     set((s) => {
       const nextShuffle = !s.shuffle;
-      const current = s.queue[s.currentIndex];
+      const current = s.currentIndex >= 0 ? s.queue[s.currentIndex] : undefined;
       if (nextShuffle) {
-        const shuffled = shuffleWithCurrentFirst(s.originalQueue.length ? s.originalQueue : s.queue, s.currentIndex);
+        const baseOriginal = s.originalQueue.length > 0 ? s.originalQueue : [...s.queue];
+        const shuffled = shuffleWithCurrentFirst(s.queue, s.currentIndex);
         return {
           shuffle: true,
+          originalQueue: baseOriginal,
           queue: shuffled,
           currentIndex: current ? 0 : -1,
         };
       }
-      const restored = s.originalQueue.length ? [...s.originalQueue] : [...s.queue];
-      const idx = current ? Math.max(0, restored.findIndex((t) => t.id === current.id)) : -1;
+      const restored = s.originalQueue.length > 0 ? [...s.originalQueue] : [...s.queue];
+      const idx = current ? Math.max(0, findTrackIndex(restored, current)) : -1;
       return {
         shuffle: false,
         queue: restored,
@@ -236,6 +359,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   toggleMute: () => set((s) => ({ isMuted: !s.isMuted })),
+
+  setPlaybackRate: (rate) => {
+    const clamped = Math.max(0.5, Math.min(2, rate));
+    set({ playbackRate: Math.round(clamped * 100) / 100 });
+  },
+
+  setSleepTimer: (minutes) => {
+    if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
+      set({ sleepTimerEndsAt: null });
+      return;
+    }
+    set({ sleepTimerEndsAt: Date.now() + minutes * 60_000 });
+  },
 
   setRightPanel: (rightPanel) => set({ rightPanel }),
   toggleRightPanel: (mode) =>

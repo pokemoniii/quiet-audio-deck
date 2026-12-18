@@ -69,6 +69,7 @@ export interface OfflineTrackMeta {
   sizeBytes: number;
   mimeType: string;
   downloadedAt: number;
+  track?: Track;
 }
 
 export interface AppSettings {
@@ -125,6 +126,7 @@ export interface SpotApi {
   // Proxy & system
   getProxyPort: () => Promise<number>;
   getYtDlpStatus: () => Promise<{ found: boolean; path: string | null; version: string | null }>;
+  pickYtDlpPath: () => Promise<string | null>;
   onMediaCommand: (cb: (cmd: MediaCommand) => void) => () => void;
   updateTrayTrack: (info: { title: string; artist: string; isPlaying: boolean } | null) => Promise<void>;
 
@@ -143,9 +145,13 @@ export interface SpotApi {
   updatePlaylistCover: (id: string, coverUrl: string) => Promise<Playlist[]>;
   deletePlaylist: (id: string) => Promise<Playlist[]>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<Playlist[]>;
+  addTracksToPlaylist: (playlistId: string, tracks: Track[]) => Promise<Playlist[]>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<Playlist[]>;
   reorderPlaylistTracks: (playlistId: string, fromIndex: number, toIndex: number) => Promise<Playlist[]>;
   recordHistory: (track: Track) => Promise<Track[]>;
+  clearHistory: () => Promise<Track[]>;
+  exportLibrary: () => Promise<{ canceled: boolean; filePath?: string }>;
+  importLibrary: () => Promise<{ canceled: boolean; snapshot?: LibrarySnapshot; error?: string }>;
 
   // Offline & cache
   downloadOffline: (track: Track) => Promise<Record<string, OfflineTrackMeta>>;

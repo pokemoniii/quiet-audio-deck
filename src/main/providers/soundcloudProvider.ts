@@ -49,6 +49,19 @@ export class SoundCloudProvider implements MusicProvider {
   private clientId: string | null = null;
   private clientIdPromise: Promise<string | null> | null = null;
   private readonly transcodingCache = new Map<string, CachedTranscoding>();
+  private static readonly MAX_TRANSCODING_CACHE = 300;
+
+  private cacheTranscoding(id: string, tc: CachedTranscoding): void {
+    if (this.transcodingCache.has(id)) {
+      this.transcodingCache.delete(id);
+    }
+    while (this.transcodingCache.size >= SoundCloudProvider.MAX_TRANSCODING_CACHE) {
+      const oldestKey = this.transcodingCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.transcodingCache.delete(oldestKey);
+    }
+    this.transcodingCache.set(id, tc);
+  }
 
   async isAvailable(): Promise<boolean> {
     return true;
@@ -172,7 +185,7 @@ export class SoundCloudProvider implements MusicProvider {
       if (!tc) continue;
 
       const rawId = String(item.id);
-      this.transcodingCache.set(rawId, tc);
+      this.cacheTranscoding(rawId, tc);
 
       const rawArt = item.artwork_url || item.user?.avatar_url || undefined;
       const artworkUrl = rawArt ? rawArt.replace('-large.', '-t500x500.') : undefined;
@@ -242,29 +255,46 @@ export class SoundCloudProvider implements MusicProvider {
 
   async getStreamUrl(providerTrackId: string, sourceUrl?: string): Promise<ResolvedStream> {
     try {
-      const clientId = await this.ensureClientId();
+      let clientId = await this.ensureClientId();
       if (clientId) {
         let tc = this.transcodingCache.get(providerTrackId);
         if (!tc) {
-          const trackRes = await fetch(
+          let trackRes = await fetch(
             `https://api-v2.soundcloud.com/tracks/${encodeURIComponent(providerTrackId)}?client_id=${clientId}`,
             { signal: AbortSignal.timeout(5000) },
           );
+          if (trackRes.status === 401 || trackRes.status === 403) {
+            clientId = await this.ensureClientId(true);
+            if (clientId) {
+              trackRes = await fetch(
+                `https://api-v2.soundcloud.com/tracks/${encodeURIComponent(providerTrackId)}?client_id=${clientId}`,
+                { signal: AbortSignal.timeout(5000) },
+              );
+            }
+          }
           if (trackRes.ok) {
             const trackData = (await trackRes.json()) as ScApiTrack;
             const picked = this.pickPlayableTranscoding(trackData.media?.transcodings);
             if (picked) {
               tc = picked;
-              this.transcodingCache.set(providerTrackId, tc);
+              this.cacheTranscoding(providerTrackId, tc);
             }
           }
         }
 
-        if (tc) {
+        if (tc && clientId) {
           const sep = tc.url.includes('?') ? '&' : '?';
-          const res = await fetch(`${tc.url}${sep}client_id=${clientId}`, {
+          let res = await fetch(`${tc.url}${sep}client_id=${clientId}`, {
             signal: AbortSignal.timeout(5000),
           });
+          if (res.status === 401 || res.status === 403) {
+            clientId = await this.ensureClientId(true);
+            if (clientId) {
+              res = await fetch(`${tc.url}${sep}client_id=${clientId}`, {
+                signal: AbortSignal.timeout(5000),
+              });
+            }
+          }
           if (res.ok) {
             const data = (await res.json()) as { url?: string };
             if (data.url) {

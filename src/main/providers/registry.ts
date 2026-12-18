@@ -9,10 +9,30 @@ interface CachedEntry<T> {
   expiresAt: number;
 }
 
+interface CachedSearchEntry extends CachedEntry<Track[]> {
+  provider: ProviderId;
+  fallbackUsed: boolean;
+}
+
+const MAX_SEARCH_CACHE_SIZE = 100;
+const MAX_STREAM_CACHE_SIZE = 200;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 export class ProviderRegistry {
   private readonly providers = new Map<ProviderId, MusicProvider>();
   private readonly streamCache = new Map<string, CachedEntry<ResolvedStream>>();
-  private readonly searchCache = new Map<string, CachedEntry<Track[]>>();
+  private readonly searchCache = new Map<string, CachedSearchEntry>();
 
   constructor() {
     this.register(new YouTubeProvider());
@@ -59,7 +79,7 @@ export class ProviderRegistry {
     const cacheKey = `${preferred}:${limit}:${normalized.toLowerCase()}`;
     const cached = this.searchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { provider: preferred, tracks: cached.value };
+      return { provider: cached.provider, tracks: cached.value, fallbackUsed: cached.fallbackUsed };
     }
 
     const order: ProviderId[] = [preferred, ...([...this.providers.keys()].filter((id) => id !== preferred))];
@@ -72,15 +92,36 @@ export class ProviderRegistry {
         const available = await provider.isAvailable();
         if (!available) continue;
         const tracks = await provider.search(normalized, limit);
-        if (tracks.length > 0 || i === 0) {
-          this.searchCache.set(`${id}:${limit}:${normalized.toLowerCase()}`, {
-            value: tracks,
-            expiresAt: Date.now() + 10 * 60_000,
-          });
+        if (tracks.length > 0) {
+          const fallbackUsed = i > 0;
+          setBounded(
+            this.searchCache,
+            cacheKey,
+            {
+              value: tracks,
+              provider: id,
+              fallbackUsed,
+              expiresAt: Date.now() + 10 * 60_000,
+            },
+            MAX_SEARCH_CACHE_SIZE,
+          );
+          if (id !== preferred) {
+            setBounded(
+              this.searchCache,
+              `${id}:${limit}:${normalized.toLowerCase()}`,
+              {
+                value: tracks,
+                provider: id,
+                fallbackUsed: false,
+                expiresAt: Date.now() + 10 * 60_000,
+              },
+              MAX_SEARCH_CACHE_SIZE,
+            );
+          }
           return {
             provider: id,
             tracks,
-            fallbackUsed: i > 0,
+            fallbackUsed,
           };
         }
       } catch (err) {
@@ -99,7 +140,7 @@ export class ProviderRegistry {
     const cacheKey = `trending:${preferred}:${category}`;
     const cached = this.searchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { provider: preferred, tracks: cached.value };
+      return { provider: cached.provider, tracks: cached.value, fallbackUsed: cached.fallbackUsed };
     }
 
     const order: ProviderId[] = [preferred, ...([...this.providers.keys()].filter((id) => id !== preferred))];
@@ -111,17 +152,29 @@ export class ProviderRegistry {
         if (!available) continue;
         const tracks = await provider.getTrending(category);
         if (tracks.length > 0) {
-          this.searchCache.set(`trending:${id}:${category}`, {
-            value: tracks,
-            expiresAt: Date.now() + 15 * 60_000,
-          });
-          return { provider: id, tracks, fallbackUsed: i > 0 };
+          const fallbackUsed = i > 0;
+          setBounded(
+            this.searchCache,
+            cacheKey,
+            {
+              value: tracks,
+              provider: id,
+              fallbackUsed,
+              expiresAt: Date.now() + 15 * 60_000,
+            },
+            MAX_SEARCH_CACHE_SIZE,
+          );
+          return { provider: id, tracks, fallbackUsed };
         }
       } catch {
         // try next fallback provider
       }
     }
     return { provider: preferred, tracks: [], error: 'Источники временно недоступны' };
+  }
+
+  invalidateStream(providerId: ProviderId, providerTrackId: string): void {
+    this.streamCache.delete(`${providerId}:${providerTrackId}`);
   }
 
   async resolveStream(providerId: ProviderId, providerTrackId: string, sourceUrl?: string): Promise<ResolvedStream> {
@@ -134,10 +187,15 @@ export class ProviderRegistry {
     const provider = this.get(providerId);
     const resolved = await provider.getStreamUrl(providerTrackId, sourceUrl);
     const ttlEnd = resolved.expiresAt ?? Date.now() + 60 * 60_000;
-    this.streamCache.set(cacheKey, {
-      value: resolved,
-      expiresAt: ttlEnd - 60_000,
-    });
+    setBounded(
+      this.streamCache,
+      cacheKey,
+      {
+        value: resolved,
+        expiresAt: ttlEnd - 60_000,
+      },
+      MAX_STREAM_CACHE_SIZE,
+    );
     return resolved;
   }
 }

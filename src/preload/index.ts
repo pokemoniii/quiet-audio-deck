@@ -21,6 +21,7 @@ const api: SpotApi = {
 
   getProxyPort: () => ipcRenderer.invoke('proxy:getPort'),
   getYtDlpStatus: () => ipcRenderer.invoke('system:ytdlpStatus'),
+  pickYtDlpPath: () => ipcRenderer.invoke('system:pickYtDlpPath'),
   onMediaCommand: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, cmd: MediaCommand) => cb(cmd);
     ipcRenderer.on('media:command', listener);
@@ -48,11 +49,16 @@ const api: SpotApi = {
   deletePlaylist: (id: string) => ipcRenderer.invoke('library:deletePlaylist', id),
   addTrackToPlaylist: (playlistId: string, track: Track) =>
     ipcRenderer.invoke('library:addTrackToPlaylist', playlistId, track),
+  addTracksToPlaylist: (playlistId: string, tracks: Track[]) =>
+    ipcRenderer.invoke('library:addTracksToPlaylist', playlistId, tracks),
   removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
     ipcRenderer.invoke('library:removeTrackFromPlaylist', playlistId, trackId),
   reorderPlaylistTracks: (playlistId: string, fromIndex: number, toIndex: number) =>
     ipcRenderer.invoke('library:reorderPlaylistTracks', playlistId, fromIndex, toIndex),
   recordHistory: (track: Track) => ipcRenderer.invoke('library:recordHistory', track),
+  clearHistory: () => ipcRenderer.invoke('library:clearHistory'),
+  exportLibrary: () => ipcRenderer.invoke('library:export'),
+  importLibrary: () => ipcRenderer.invoke('library:import'),
 
   downloadOffline: (track: Track) => ipcRenderer.invoke('offline:download', track),
   removeOffline: (trackId: string) => ipcRenderer.invoke('offline:remove', trackId),

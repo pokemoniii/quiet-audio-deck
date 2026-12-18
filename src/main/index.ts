@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, screen } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { registerIpcHandlers } from './ipc';
@@ -8,10 +8,69 @@ import { MediaProxyServer } from './services/mediaProxyServer';
 import { StorageService } from './services/storageService';
 import { TrayManager } from './tray';
 
+interface WindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  isMaximized?: boolean;
+}
+
+const DEFAULT_WINDOW_STATE: WindowState = { width: 1360, height: 860, isMaximized: false };
+
+function getWindowStatePath(): string {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function loadWindowState(): WindowState {
+  try {
+    const p = getWindowStatePath();
+    if (!fs.existsSync(p)) return { ...DEFAULT_WINDOW_STATE };
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8')) as Partial<WindowState>;
+    const width = typeof raw.width === 'number' && raw.width >= 960 ? Math.round(raw.width) : DEFAULT_WINDOW_STATE.width;
+    const height = typeof raw.height === 'number' && raw.height >= 620 ? Math.round(raw.height) : DEFAULT_WINDOW_STATE.height;
+    const isMaximized = Boolean(raw.isMaximized);
+
+    if (typeof raw.x === 'number' && typeof raw.y === 'number') {
+      const display = screen.getDisplayMatching({ x: raw.x, y: raw.y, width, height });
+      const wa = display.workArea;
+      const clampedW = Math.min(width, wa.width);
+      const clampedH = Math.min(height, wa.height);
+      const clampedX = Math.max(wa.x, Math.min(raw.x, wa.x + wa.width - clampedW));
+      const clampedY = Math.max(wa.y, Math.min(raw.y, wa.y + wa.height - clampedH));
+      return { x: clampedX, y: clampedY, width: clampedW, height: clampedH, isMaximized };
+    }
+    return { width, height, isMaximized };
+  } catch {
+    return { ...DEFAULT_WINDOW_STATE };
+  }
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const state: WindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      isMaximized,
+    };
+    const p = getWindowStatePath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(state, null, 2), 'utf8');
+  } catch {
+    // ignore window state write error
+  }
+}
+
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let proxyServer: MediaProxyServer | null = null;
 let trayManager: TrayManager | null = null;
+let storageService: StorageService | null = null;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -35,9 +94,12 @@ function resolveIconPath(): string | undefined {
 }
 
 function createWindow(): void {
+  const winState = loadWindowState();
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    x: winState.x,
+    y: winState.y,
+    width: winState.width,
+    height: winState.height,
     minWidth: 960,
     minHeight: 620,
     frame: false,
@@ -52,15 +114,53 @@ function createWindow(): void {
     },
   });
 
+  if (winState.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  let saveTimer: NodeJS.Timeout | null = null;
+  const scheduleSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        saveWindowState(mainWindow);
+      }
+    }, 300);
+  };
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
   });
 
   mainWindow.on('maximize', () => {
-    mainWindow?.webContents.send('window:maximized', true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximized', true);
+    }
+    scheduleSave();
   });
   mainWindow.on('unmaximize', () => {
-    mainWindow?.webContents.send('window:maximized', false);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximized', false);
+    }
+    scheduleSave();
+  });
+  mainWindow.on('resize', scheduleSave);
+  mainWindow.on('move', scheduleSave);
+
+  mainWindow.on('close', (e) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      saveWindowState(mainWindow);
+    }
+    const minimizeToTray = storageService?.getSnapshot().settings.minimizeToTray ?? false;
+    if (minimizeToTray && !isQuitting) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    mainWindow = null;
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://127.0.0.1:5173' : '');
@@ -75,6 +175,7 @@ app.whenReady().then(async () => {
   app.setAppUserModelId('com.spotnew.app');
 
   const storage = new StorageService(app.getPath('userData'));
+  storageService = storage;
   const settings = storage.getSnapshot().settings;
   if (settings.ytDlpPath) {
     setConfiguredYtDlpPath(settings.ytDlpPath);
@@ -88,9 +189,10 @@ app.whenReady().then(async () => {
   trayManager = new TrayManager(
     () => mainWindow,
     () => {
-      if (!mainWindow) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
         createWindow();
       } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
       }
@@ -100,7 +202,9 @@ app.whenReady().then(async () => {
       app.quit();
     },
     (cmd) => {
-      mainWindow?.webContents.send('media:command', cmd);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('media:command', cmd);
+      }
     },
   );
   trayManager.init();
@@ -123,14 +227,6 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
-
-  mainWindow?.on('close', (e) => {
-    const minimizeToTray = storage.getSnapshot().settings.minimizeToTray;
-    if (minimizeToTray && !isQuitting) {
-      e.preventDefault();
-      mainWindow?.hide();
-    }
-  });
 });
 
 app.on('before-quit', () => {

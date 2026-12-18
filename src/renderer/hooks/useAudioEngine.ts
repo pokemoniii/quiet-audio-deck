@@ -1,12 +1,17 @@
 import { useEffect, useRef } from 'react';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { useToastStore } from '../store/useToastStore';
 import { getArtworkSrc, getStreamSrc } from '../utils/format';
 
 export function useAudioEngine(): void {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const loadedTrackIdRef = useRef<string | null>(null);
+  const loadedKeyRef = useRef<string | null>(null);
+  const historyRecordedForRef = useRef<string | null>(null);
+  const volumeHydratedRef = useRef(false);
+  const lastSavedVolumeRef = useRef<number | null>(null);
 
+  const initialized = useLibraryStore((s) => s.initialized);
   const proxyPort = useLibraryStore((s) => s.proxyPort);
   const recordHistory = useLibraryStore((s) => s.recordHistory);
   const savedVolume = useLibraryStore((s) => s.settings.volume);
@@ -18,6 +23,9 @@ export function useAudioEngine(): void {
   const volume = usePlayerStore((s) => s.volume);
   const isMuted = usePlayerStore((s) => s.isMuted);
   const seekRequest = usePlayerStore((s) => s.seekRequest);
+  const reloadNonce = usePlayerStore((s) => s.reloadNonce);
+  const playbackRate = usePlayerStore((s) => s.playbackRate);
+  const sleepTimerEndsAt = usePlayerStore((s) => s.sleepTimerEndsAt);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
 
@@ -63,6 +71,16 @@ export function useAudioEngine(): void {
     const onPlay = () => usePlayerStore.getState().setPlaying(true);
     const onPause = () => usePlayerStore.getState().setPlaying(false);
 
+    const onPlaying = () => {
+      const state = usePlayerStore.getState();
+      const track = state.currentIndex >= 0 ? state.queue[state.currentIndex] : null;
+      const key = loadedKeyRef.current;
+      if (track && key && historyRecordedForRef.current !== key) {
+        historyRecordedForRef.current = key;
+        void useLibraryStore.getState().recordHistory(track);
+      }
+    };
+
     audio.addEventListener('timeupdate', onTimeUpdate);
     audio.addEventListener('canplay', onCanPlay);
     audio.addEventListener('waiting', onWaiting);
@@ -70,6 +88,7 @@ export function useAudioEngine(): void {
     audio.addEventListener('error', onError);
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
+    audio.addEventListener('playing', onPlaying);
 
     return () => {
       audio.pause();
@@ -81,25 +100,32 @@ export function useAudioEngine(): void {
       audio.removeEventListener('error', onError);
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('playing', onPlaying);
     };
   }, []);
 
-  // Sync saved volume from settings on startup
+  // Sync saved volume from settings on startup hydration
   useEffect(() => {
+    if (!initialized || volumeHydratedRef.current) return;
     if (savedVolume >= 0 && savedVolume <= 1) {
+      lastSavedVolumeRef.current = savedVolume;
       usePlayerStore.getState().setVolume(savedVolume);
     }
-  }, [savedVolume]);
+    volumeHydratedRef.current = true;
+  }, [initialized, savedVolume]);
 
-  // Persist volume changes (debounced)
+  // Persist volume changes only after hydration and when changed by user
   useEffect(() => {
+    if (!initialized || !volumeHydratedRef.current) return;
+    if (lastSavedVolumeRef.current !== null && Math.abs(volume - lastSavedVolumeRef.current) < 0.001) {
+      return;
+    }
     const timer = setTimeout(() => {
-      if (useLibraryStore.getState().initialized) {
-        void updateSettings({ volume });
-      }
+      lastSavedVolumeRef.current = volume;
+      void updateSettings({ volume });
     }, 400);
     return () => clearTimeout(timer);
-  }, [volume, updateSettings]);
+  }, [volume, initialized, updateSettings]);
 
   // Apply volume & mute
   useEffect(() => {
@@ -108,7 +134,30 @@ export function useAudioEngine(): void {
     audio.volume = isMuted ? 0 : volume;
   }, [volume, isMuted]);
 
-  // Load new track when currentTrack changes
+  // Apply playback rate
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.playbackRate = playbackRate;
+  }, [playbackRate, currentTrack, reloadNonce]);
+
+  // Sleep timer
+  useEffect(() => {
+    if (!sleepTimerEndsAt) return;
+    const check = () => {
+      if (Date.now() >= sleepTimerEndsAt) {
+        const player = usePlayerStore.getState();
+        player.setPlaying(false);
+        player.setSleepTimer(null);
+        useToastStore.getState().showToast('Таймер сна: воспроизведение остановлено', 'info');
+      }
+    };
+    check();
+    const timer = setInterval(check, 1000);
+    return () => clearInterval(timer);
+  }, [sleepTimerEndsAt]);
+
+  // Load new track when currentTrack or reloadNonce changes
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !proxyPort) return;
@@ -116,13 +165,17 @@ export function useAudioEngine(): void {
     if (!currentTrack) {
       audio.pause();
       audio.removeAttribute('src');
-      loadedTrackIdRef.current = null;
+      loadedKeyRef.current = null;
+      historyRecordedForRef.current = null;
       void window.spotApi.updateTrayTrack(null);
       return;
     }
 
-    if (loadedTrackIdRef.current !== currentTrack.id) {
-      loadedTrackIdRef.current = currentTrack.id;
+    const loadKey = `${currentTrack.id}::${reloadNonce}`;
+    if (loadedKeyRef.current !== loadKey) {
+      loadedKeyRef.current = loadKey;
+      historyRecordedForRef.current = null;
+
       const src = getStreamSrc(
         proxyPort,
         currentTrack.provider,
@@ -130,8 +183,8 @@ export function useAudioEngine(): void {
         currentTrack.sourceUrl,
       );
       audio.src = src;
+      audio.playbackRate = usePlayerStore.getState().playbackRate;
       audio.load();
-      void recordHistory(currentTrack);
 
       if (usePlayerStore.getState().isPlaying) {
         void audio.play().catch(() => {
@@ -139,14 +192,16 @@ export function useAudioEngine(): void {
         });
       }
 
-      // Prefetch the next track in queue so skip/auto-advance starts instantaneously
+      // Prefetch the next track in queue (wrapping to index 0 when repeat === 'all')
       const state = usePlayerStore.getState();
-      const nextTrack = state.queue[state.currentIndex + 1];
+      const nextTrack =
+        state.queue[state.currentIndex + 1] ??
+        (state.repeat === 'all' && state.queue.length > 1 ? state.queue[0] : undefined);
       if (nextTrack) {
         void window.spotApi.prefetchTrack(nextTrack);
       }
     }
-  }, [currentTrack, proxyPort, recordHistory]);
+  }, [currentTrack, reloadNonce, proxyPort, recordHistory]);
 
   // Sync play/pause state
   useEffect(() => {
@@ -185,7 +240,7 @@ export function useAudioEngine(): void {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: currentTrack.title,
           artist: currentTrack.artist,
-          album: currentTrack.album || 'SpotNew',
+          album: currentTrack.album || 'Quiet Audio Deck',
           artwork: art ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }] : [],
         });
         navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';

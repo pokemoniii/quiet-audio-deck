@@ -254,10 +254,9 @@ export async function matchAndCreatePlaylist(params: {
   if (coverUrl) {
     storage.updatePlaylistCover(playlist.id, coverUrl);
   }
-  for (const track of matchedTracks) {
-    if (track) {
-      storage.addTrackToPlaylist(playlist.id, track);
-    }
+  const tracksToAdd = matchedTracks.filter((t): t is Track => Boolean(t));
+  if (tracksToAdd.length > 0) {
+    storage.addTracksToPlaylist(playlist.id, tracksToAdd);
   }
 
   const finalPlaylist = storage.getSnapshot().playlists.find((p) => p.id === playlist.id) ?? playlist;

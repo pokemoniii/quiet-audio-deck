@@ -29,7 +29,9 @@ export class TrayManager {
     this.tray.setToolTip('SpotNew — Личный музыкальный плеер');
     this.tray.on('click', () => {
       const win = this.getWindow();
-      if (win?.isVisible()) {
+      if (win && !win.isDestroyed() && win.isVisible()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
         win.focus();
       } else {
         this.onShowWindow();
@@ -52,19 +54,21 @@ export class TrayManager {
 
   private rebuildMenu(): void {
     if (!this.tray) return;
+    const hasTrack = Boolean(this.currentInfo);
     const playLabel = this.currentInfo?.isPlaying ? 'Пауза' : 'Воспроизвести';
-    const trackLabel = this.currentInfo
+    const rawLabel = this.currentInfo
       ? `${this.currentInfo.artist} — ${this.currentInfo.title}`
       : 'Ничего не играет';
+    const trackLabel = rawLabel.length > 45 ? `${rawLabel.slice(0, 45)}…` : rawLabel;
 
     const menu = Menu.buildFromTemplate([
-      { label: trackLabel.slice(0, 48), enabled: false },
+      { label: trackLabel, enabled: false },
       { type: 'separator' },
-      { label: playLabel, click: () => this.sendCommand('toggle') },
-      { label: 'Следующий трек', click: () => this.sendCommand('next') },
-      { label: 'Предыдущий трек', click: () => this.sendCommand('prev') },
+      { label: playLabel, enabled: hasTrack, click: () => this.sendCommand('toggle') },
+      { label: 'Следующий трек', enabled: hasTrack, click: () => this.sendCommand('next') },
+      { label: 'Предыдущий трек', enabled: hasTrack, click: () => this.sendCommand('prev') },
       { type: 'separator' },
-      { label: 'Открыть SpotNew', click: () => this.onShowWindow() },
+      { label: 'Открыть Quiet Audio Deck', click: () => this.onShowWindow() },
       { label: 'Выход', click: () => this.onQuit() },
     ]);
 

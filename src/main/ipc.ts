@@ -1,4 +1,5 @@
-import { ipcMain, type BrowserWindow } from 'electron';
+import { dialog, ipcMain, type BrowserWindow } from 'electron';
+import fs from 'node:fs';
 import type { AppSettings, Playlist, ProviderId, SpotifyImportProgress, Track } from '../shared/types';
 import { fetchLyrics } from './providers/lyricsProvider';
 import type { ProviderRegistry } from './providers/registry';
@@ -9,7 +10,7 @@ import {
   matchAndCreatePlaylist,
   parseTrackListText,
 } from './services/spotifyImportService';
-import type { StorageService } from './services/storageService';
+import { sanitizeSettings, type StorageService } from './services/storageService';
 import type { TrayManager } from './tray';
 
 export function registerIpcHandlers(deps: {
@@ -45,6 +46,23 @@ export function registerIpcHandlers(deps: {
   // Proxy & system
   ipcMain.handle('proxy:getPort', () => proxy.getPort());
   ipcMain.handle('system:ytdlpStatus', () => getYtDlpStatus());
+  ipcMain.handle('system:pickYtDlpPath', async () => {
+    const win = getWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Выберите исполняемый файл yt-dlp',
+      properties: ['openFile'],
+      filters:
+        process.platform === 'win32'
+          ? [
+              { name: 'Executable', extensions: ['exe'] },
+              { name: 'All Files', extensions: ['*'] },
+            ]
+          : [{ name: 'All Files', extensions: ['*'] }],
+    };
+    const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
   ipcMain.handle('tray:updateTrack', (_e, info: { title: string; artist: string; isPlaying: boolean } | null) => {
     tray.updateTrack(info);
   });
@@ -80,6 +98,9 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('library:addTrackToPlaylist', (_e, playlistId: string, track: Track) => {
     return storage.addTrackToPlaylist(playlistId, track);
   });
+  ipcMain.handle('library:addTracksToPlaylist', (_e, playlistId: string, tracks: Track[]) => {
+    return storage.addTracksToPlaylist(playlistId, Array.isArray(tracks) ? tracks : []);
+  });
   ipcMain.handle('library:removeTrackFromPlaylist', (_e, playlistId: string, trackId: string) => {
     return storage.removeTrackFromPlaylist(playlistId, trackId);
   });
@@ -87,12 +108,53 @@ export function registerIpcHandlers(deps: {
     return storage.reorderPlaylistTracks(playlistId, fromIndex, toIndex);
   });
   ipcMain.handle('library:recordHistory', (_e, track: Track) => storage.recordHistory(track));
+  ipcMain.handle('library:clearHistory', () => storage.clearHistory());
+  ipcMain.handle('library:export', async () => {
+    const win = getWindow();
+    const opts: Electron.SaveDialogOptions = {
+      title: 'Экспорт библиотеки SpotNew',
+      defaultPath: 'spotnew-library-backup.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    };
+    const res = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) {
+      return { canceled: true };
+    }
+    const data = storage.exportLibraryData();
+    fs.writeFileSync(res.filePath, JSON.stringify(data, null, 2), 'utf8');
+    return { canceled: false, filePath: res.filePath };
+  });
+  ipcMain.handle('library:import', async () => {
+    const win = getWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Импорт библиотеки SpotNew',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    };
+    const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    try {
+      const rawText = fs.readFileSync(res.filePaths[0], 'utf8');
+      const parsed = JSON.parse(rawText) as unknown;
+      const snapshot = storage.importLibraryData(parsed);
+      return { canceled: false, snapshot };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Не удалось импортировать файл библиотеки',
+      };
+    }
+  });
 
   // Offline & cache
   ipcMain.handle('offline:download', async (_e, track: Track) => {
-    const win = getWindow();
     const sendProgress = (progress: number, status: 'downloading' | 'done' | 'error', error?: string) => {
-      win?.webContents.send('offline:progress', { trackId: track.id, progress, status, error });
+      const win = getWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('offline:progress', { trackId: track.id, progress, status, error });
+      }
     };
     try {
       sendProgress(1, 'downloading');
@@ -111,16 +173,20 @@ export function registerIpcHandlers(deps: {
 
   // Settings
   ipcMain.handle('settings:update', (_e, partial: Partial<AppSettings>) => {
-    const next = storage.updateSettings(partial);
-    if (partial.ytDlpPath !== undefined) {
-      setConfiguredYtDlpPath(partial.ytDlpPath);
+    const clean = sanitizeSettings(partial ?? {});
+    const next = storage.updateSettings(clean);
+    if (clean.ytDlpPath !== undefined) {
+      setConfiguredYtDlpPath(clean.ytDlpPath);
     }
     return next;
   });
 
   // Spotify playlist / album import
   const sendImportProgress = (progress: SpotifyImportProgress) => {
-    getWindow()?.webContents.send('import:progress', progress);
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('import:progress', progress);
+    }
   };
 
   ipcMain.handle('import:spotifyUrl', async (_e, url: string, provider?: ProviderId) => {

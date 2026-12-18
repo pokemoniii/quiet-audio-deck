@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { ToastContainer } from './components/ToastContainer';
 import { useAudioEngine } from './hooks/useAudioEngine';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useLibraryStore } from './store/useLibraryStore';
@@ -36,7 +38,7 @@ export const App: React.FC = () => {
       <div className="flex h-screen w-screen items-center justify-center bg-black text-white">
         <div className="flex items-center gap-3 text-sm text-[#b3b3b3]">
           <Loader2 className="h-5 w-5 animate-spin text-[#1DB954]" />
-          <span>Запуск SpotNew...</span>
+          <span>Запуск Quiet Audio Deck...</span>
         </div>
       </div>
     );
@@ -68,6 +70,9 @@ export const App: React.FC = () => {
       </div>
 
       <PlayerBar />
+
+      <ToastContainer />
+      <ShortcutsModal />
     </div>
   );
 };

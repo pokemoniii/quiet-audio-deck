@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, Link2, Loader2, X, AlertCircle } from 'lucide-react';
 import type { SpotifyImportProgress, SpotifyImportResult } from '../../shared/types';
 import { useLibraryStore } from '../store/useLibraryStore';
+import { getProviderLabel } from '../utils/format';
 
 interface SpotifyImportModalProps {
   open: boolean;
@@ -78,19 +79,25 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({ open, on
         if (e.target === e.currentTarget) resetAndClose();
       }}
     >
-      <div className="animate-menu-pop w-full max-w-lg rounded-xl bg-[#181818] border border-white/10 shadow-[0_24px_48px_rgba(0,0,0,0.75)] overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="spotify-import-title"
+        className="animate-menu-pop w-full max-w-lg rounded-xl bg-[#181818] border border-white/10 shadow-[0_24px_48px_rgba(0,0,0,0.75)] overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
           <div>
-            <h2 className="text-lg font-bold text-white">Авто-перенос из Spotify</h2>
+            <h2 id="spotify-import-title" className="text-lg font-bold text-white">Авто-перенос из Spotify</h2>
             <p className="text-xs text-[#b3b3b3]">
-              Без логина и API-ключей · треки автоматически найдутся в {activeProvider}
+              Без логина и API-ключей · треки автоматически найдутся в {getProviderLabel(activeProvider)}
             </p>
           </div>
           <button
             type="button"
             disabled={importing}
             onClick={resetAndClose}
+            aria-label="Закрыть"
             className="flex h-8 w-8 items-center justify-center rounded-full text-[#b3b3b3] hover:bg-white/10 hover:text-white disabled:opacity-40"
           >
             <X className="h-4 w-4" />
@@ -100,9 +107,11 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({ open, on
         {/* Body */}
         <div className="p-5 space-y-4">
           {!result && (
-            <div className="flex gap-2">
+            <div role="tablist" aria-label="Способ импорта" className="flex gap-2">
               <button
                 type="button"
+                role="tab"
+                aria-selected={tab === 'url'}
                 disabled={importing}
                 onClick={() => setTab('url')}
                 className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -116,6 +125,8 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({ open, on
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={tab === 'text'}
                 disabled={importing}
                 onClick={() => setTab('text')}
                 className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
