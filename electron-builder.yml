@@ -1,0 +1,22 @@
+appId: com.spotnew.app
+productName: SpotNew
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - resources/**/*
+win:
+  target:
+    - nsis
+    - portable
+  icon: resources/icon.ico
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SpotNew
+portable:
+  artifactName: SpotNew-Portable-${version}.exe
